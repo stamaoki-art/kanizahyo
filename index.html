@@ -308,7 +308,7 @@
       border-color: #a5d6a7;
     }
 
-    /* ★ 常に左右2分割（スマホ縦画面でも横並び） */
+    /* 常に左右2分割（スマホ縦画面でも横並び） */
     #main-split {
       flex: 1;
       display: flex;
@@ -329,7 +329,7 @@
     }
     #map { width: 100%; height: 100%; }
 
-    /* ★ 地番図分割パネル（右側に配置） */
+    /* 地番図分割パネル（右側に配置） */
     #chiban-pane {
       display: none;
       flex: 1;
@@ -381,7 +381,7 @@
       .chiban-mini-btn { padding: 3px 4px; font-size: 10px; }
     }
 
-    /* ★ 地番図トリミング用ラッパー（上下96pxずつ外へ押し出し、中心位置は完全維持） */
+    /* 地番図トリミング用ラッパー（上下96pxずつ外へ押し出し、中心位置は完全維持） */
     #chiban-frame-wrap {
       position: relative;
       flex: 1;
@@ -400,7 +400,6 @@
       background: white;
       transition: top 0.15s ease, height 0.15s ease;
     }
-    /* UI非表示モード：上部ヘッダー＋sb-btn列(96px)と下部#statusバー(96px)を枠外へ隠す */
     #chiban-frame-wrap.crop-ui #chiban-frame {
       top: -96px;
       height: calc(100% + 192px);
@@ -586,7 +585,7 @@
     <div class="cal-card">
       <div class="cal-header">
         <button class="cal-nav-btn" onclick="changeCalMonth(-1)">◀</button>
-        <div id="cal-month-title">2026年 11月</div>
+        <div id="cal-month-title">2026年 12月</div>
         <button class="cal-nav-btn" onclick="changeCalMonth(1)">▶</button>
       </div>
       <div class="cal-weekdays">
@@ -607,7 +606,7 @@
   <!-- 上部バー -->
   <div id="top-bar">
     <div class="search-row">
-      <input type="text" id="search-input" placeholder="🔍 住所 または 緯度,経度">
+      <input type="text" id="search-input" placeholder="🔍 住所・地番 または 緯度,経度">
       <button id="search-btn" onclick="handleSearch()">検索</button>
     </div>
     <div class="status-row">
@@ -627,7 +626,7 @@
     </div>
   </div>
 
-  <!-- ★ 左右2画面分割エリア（左：航空写真、右：地番図） -->
+  <!-- 左右2画面分割エリア（左：航空写真、右：地番図） -->
   <div id="main-split">
     <div id="map-container">
       <div id="map"></div>
@@ -644,7 +643,6 @@
           <button class="chiban-mini-btn" onclick="toggleChibanSplit()" title="地番図を閉じる">✕</button>
         </div>
       </div>
-      <!-- 初期状態で crop-ui を有効化し、sb-btn と下部ステータスバーを枠外へ隠す -->
       <div id="chiban-frame-wrap" class="crop-ui">
         <iframe id="chiban-frame" src="about:blank" loading="lazy"></iframe>
       </div>
@@ -680,6 +678,12 @@
     let calViewMonth = new Date().getMonth();
     let isChibanOpen = false;
     let isChibanUiCropped = true;
+    let lastSearchedQuery = "";
+
+    // 二重登録防止用の状態変数
+    let isRegistering = false;
+    let lastRegisterSignature = "";
+    let lastRegisterTime = 0;
 
     function unlockApp() {
       document.getElementById("login-screen").style.display = "none";
@@ -854,7 +858,7 @@
     updateCenterDisplay();
 
     // =========================================================================
-    // 🗺️ 地番図 左右2画面分割 ＆ UIトリミング ＆ 位置同期ロジック
+    // 🗺️ 地番図 左右2画面分割 ＆ UIトリミング ＆ 拡張機能連携
     // =========================================================================
     function buildChibanUrl() {
       const c = map.getCenter();
@@ -888,7 +892,7 @@
         btn.classList.add('active');
         btn.innerText = '🗺️ 地番図閉じる';
         syncChibanFrame(false);
-        status.innerText = '🗺️ 左右比較モード（ボタン類を非表示にして地番を拡大中）';
+        status.innerText = '🗺️ 左右比較モード（拡張機能で地番ワープも使えます）';
       } else {
         pane.style.display = 'none';
         btn.classList.remove('active');
@@ -914,6 +918,9 @@
     }
 
     function openChibanNewTab() {
+      if (lastSearchedQuery && navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(lastSearchedQuery).catch(() => {});
+      }
       window.open(buildChibanUrl(), '_blank');
     }
 
@@ -1330,9 +1337,11 @@
     }
 
     // =========================================================================
-    // 💾 新規登録処理
+    // 💾 新規登録処理（電波不良時の二重送信ブロック強化版）
     // =========================================================================
     async function registerSpot() {
+      if (isRegistering) return;
+
       const inputEl = document.getElementById("manage-id-input");
       const btnEl = document.getElementById("register-btn");
       const statusEl = document.getElementById("last-copied");
@@ -1349,13 +1358,23 @@
       const lon = c.lng.toFixed(6);
       const author = localStorage.getItem("pin_auth_id") || "未設定";
 
+      // 直前5秒以内の同一データ連打・リトライをフロント側でも遮断
+      const sig = `${author}|${manageId}|${lat}|${lon}`;
+      if (sig === lastRegisterSignature && Date.now() - lastRegisterTime < 5000) {
+        return;
+      }
+
+      isRegistering = true;
+      lastRegisterSignature = sig;
+      lastRegisterTime = Date.now();
+
       btnEl.disabled = true;
       btnEl.innerText = "⏳ 送信中";
       statusEl.innerText = `📡 「${manageId}」をスプレッドシートへ記録中...`;
 
       try {
-        const url = `${GAS_URL.trim()}?action=register&manageId=${encodeURIComponent(manageId)}&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&author=${encodeURIComponent(author)}`;
-        const res = await fetch(url);
+        const url = `${GAS_URL.trim()}?action=register&manageId=${encodeURIComponent(manageId)}&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&author=${encodeURIComponent(author)}&reqId=${Date.now()}`;
+        const res = await fetch(url, { cache: "no-store" });
         const text = await res.text();
 
         let data;
@@ -1388,15 +1407,18 @@
           inputEl.value = "";
           inputEl.blur();
         } else {
+          lastRegisterSignature = "";
           statusEl.style.color = "#c62828";
           statusEl.innerText = `❌ 登録失敗: ${data.msg}`;
           alert("登録に失敗しました:\n" + data.msg);
         }
       } catch (err) {
+        lastRegisterSignature = "";
         statusEl.style.color = "#c62828";
         statusEl.innerText = `❌ 登録通信エラー: ${err.message}`;
         alert("通信エラーが発生しました:\n" + err.message);
       } finally {
+        isRegistering = false;
         btnEl.disabled = false;
         btnEl.innerText = "💾 登録";
         setTimeout(() => { statusEl.style.color = "#546e7a"; }, 5000);
@@ -1583,6 +1605,11 @@
         return;
       }
 
+      lastSearchedQuery = q;
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(q).catch(() => {});
+      }
+
       status.innerText = "🔍 住所検索中...";
       try {
         const res = await fetch(`https://msearch.gsi.go.jp/address-search/AddressSearch?q=${encodeURIComponent(q)}`);
@@ -1593,7 +1620,7 @@
           const lon = coords[0];
           const title = data[0].properties.title || q;
 
-          map.setView([lat, lon], 18);
+          map.setView([lat, lon], 17);
 
           if (searchMarker) map.removeLayer(searchMarker);
           searchMarker = L.circleMarker([lat, lon], {
@@ -1604,7 +1631,7 @@
             fillOpacity: 1
           }).bindPopup(`📌 ${title}`).addTo(map).openPopup();
 
-          status.innerText = `移動完了: ${title}`;
+          status.innerText = `移動完了: ${title}（地番ワープ用にワードをコピー済み）`;
           document.getElementById('search-input').blur();
         } else {
           status.innerText = "住所・施設が見つかりませんでした";
